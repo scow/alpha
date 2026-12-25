@@ -39,3 +39,23 @@ test('编辑同名检查项只继承一次完成状态',()=>{
  assert.deepEqual(Array.from(x.map(c=>c.done)),[true,false,false]);
 });
 test('日期按用户本地时间格式化',()=>assert.equal(M.day(new Date(2026,0,2,23,30)),'2026-01-02'));
+test('旧标签页不能覆盖新任务，重新读取后可重试',()=>{
+ const data=new Map(), storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+ const key='daymark.v1', a=storage.getItem(key), b=storage.getItem(key);
+ const first=JSON.stringify({version:1,projects:[],tasks:[task()]}), second=JSON.stringify({version:1,projects:[],tasks:[task({id:'b'})]});
+ assert(M.commitSnapshot(storage,key,a,first).saved);
+ assert(!M.commitSnapshot(storage,key,b,second).saved);
+ assert.equal(storage.getItem(key),first);
+ const latest=JSON.parse(storage.getItem(key));latest.tasks.push(task({id:'b'}));
+ assert(M.commitSnapshot(storage,key,first,JSON.stringify(latest)).saved);
+ assert.equal(JSON.parse(storage.getItem(key)).tasks.length,2);
+});
+test('打开的旧编辑器或延迟导入无法覆盖更新后的快照',()=>{
+ let current=JSON.stringify(M.empty());
+ const storage={getItem:()=>current,setItem:(_k,v)=>{current=v;}};
+ const baseline=current;
+ const newest=JSON.stringify({version:1,projects:[],tasks:[task({title:'最新改动'})]});
+ assert(M.commitSnapshot(storage,'test',baseline,newest).saved);
+ assert(!M.commitSnapshot(storage,'test',baseline,JSON.stringify(M.empty())).saved);
+ assert.equal(current,newest);
+});

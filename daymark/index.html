@@ -10,13 +10,13 @@
 <div class="layout">
 <aside id="sidebar"><div class="top"><div class="brand"><span class="mark" aria-hidden="true">✓</span>Daymark</div><button class="mobile" id="menu" aria-expanded="false" aria-controls="rail">导航</button></div><div class="rail-wrap" id="rail">
 <nav class="rail" id="views" aria-label="任务视图"></nav><div class="railhead">领域与项目 <button id="newProject" aria-label="新建项目">＋</button></div><nav class="rail" id="projects" aria-label="项目"></nav>
-<div class="foot">数据保存在这个浏览器。<div><button id="export">导出备份</button> <button id="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div></div></div></aside>
+<div class="foot">数据保存在这个浏览器。<span id="storageHelp"></span><div><button id="export">导出备份</button> <button id="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div></div></div></aside>
 <main class="main"><div class="eyebrow" id="todayLabel"></div><div class="top"><h1 id="heading"></h1><button id="editProject" hidden>编辑项目</button><button class="primary" id="newTask">＋ 新任务</button></div><p class="sub" id="subtitle"></p>
 <div class="filters"><input type="search" id="search" aria-label="搜索所有任务" placeholder="搜索所有任务…"><select id="tags" aria-label="筛选标签"><option value="">所有标签</option></select></div>
 <form class="capture" id="capture"><input id="quick" aria-label="快速添加任务" maxlength="200" placeholder="快速添加，按 Enter 保存" required><button type="submit">添加</button></form>
 <p class="notice" id="notice" role="status" hidden></p><div id="list"></div></main></div>
-<dialog id="editor"><form id="taskForm"><h2 id="taskHeading"></h2><div class="fields"><label>标题<input name="title" maxlength="200" required></label><label>备注<textarea name="notes" rows="2" maxlength="8000"></textarea></label><div class="two"><label>项目<select name="project"></select></label><label>安排<select name="bucket"><option value="inbox">收件箱</option><option value="anytime">随时</option><option value="someday">将来某天</option></select></label><label>开始日<input name="start" type="date"></label><label>截止日<input name="due" type="date"></label></div><label>标签（逗号分隔）<input name="tags" maxlength="300"></label><label>检查清单（一行一项）<textarea name="checklist" rows="2" maxlength="4000"></textarea></label></div><div class="actions"><button id="removeTask" type="button" class="warn">删除</button><button type="button" data-close>取消</button><button class="primary">保存</button></div></form></dialog>
-<dialog id="projectEditor"><form id="projectForm"><h2 id="projectHeading"></h2><div class="fields"><label>项目名称<input name="name" required maxlength="100"></label><label>领域（例如工作、个人）<input name="area" maxlength="100"></label></div><div class="actions"><button id="removeProject" type="button" class="warn">删除项目</button><button type="button" data-close>取消</button><button class="primary">保存</button></div></form></dialog>
+<dialog id="editor"><form id="taskForm"><h2 id="taskHeading"></h2><p class="notice" role="alert" data-save-notice hidden></p><div class="fields"><label>标题<input name="title" maxlength="200" required></label><label>备注<textarea name="notes" rows="2" maxlength="8000"></textarea></label><div class="two"><label>项目<select name="project"></select></label><label>安排<select name="bucket"><option value="inbox">收件箱</option><option value="anytime">随时</option><option value="someday">将来某天</option></select></label><label>开始日<input name="start" type="date"></label><label>截止日<input name="due" type="date"></label></div><label>标签（逗号分隔）<input name="tags" maxlength="300"></label><label>检查清单（一行一项）<textarea name="checklist" rows="2" maxlength="4000"></textarea></label></div><div class="actions"><button id="removeTask" type="button" class="warn">删除</button><button type="button" data-close>取消</button><button class="primary">保存</button></div></form></dialog>
+<dialog id="projectEditor"><form id="projectForm"><h2 id="projectHeading"></h2><p class="notice" role="alert" data-save-notice hidden></p><div class="fields"><label>项目名称<input name="name" required maxlength="100"></label><label>领域（例如工作、个人）<input name="area" maxlength="100"></label></div><div class="actions"><button id="removeProject" type="button" class="warn">删除项目</button><button type="button" data-close>取消</button><button class="primary">保存</button></div></form></dialog>
 <script id="model">
 const Daymark = (() => {
  const empty = () => ({version:1,tasks:[],projects:[]});
@@ -55,23 +55,57 @@ const Daymark = (() => {
      return {label,done:i<0?false:left.splice(i,1)[0].done};
    });
  }
- return {empty,day,normalize,actionDay,matches,textMatch,validate,editChecks};
+ function commitSnapshot(storage, key, expected, value) {
+   const current=storage.getItem(key);
+   if(current!==expected) return {saved:false,current};
+   storage.setItem(key,value);
+   return {saved:true};
+ }
+ return {empty,day,normalize,actionDay,matches,textMatch,validate,editChecks,commitSnapshot};
 })();
 </script>
 <script>
 const $=s=>document.querySelector(s), M=Daymark, key='daymark.v1';
 const el=(tag,txt,cls)=>{const n=document.createElement(tag); if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n};
-const notice=msg=>{ $('#notice').textContent=msg;$('#notice').hidden=!msg; };
-let state=M.empty(), locked=false;
-try {const raw=localStorage.getItem(key);if(raw){const v=JSON.parse(raw);if(!M.validate(v))throw Error();state=v;}} catch {locked=true;notice('无法读取已有数据。为避免覆盖，请先导入一份有效备份。');}
+const notice=msg=>{
+ const modal=document.querySelector('dialog[open] [data-save-notice]');
+ for(const n of [$('#notice'),...document.querySelectorAll('[data-save-notice]')]){
+   n.textContent=n===(modal||$('#notice'))?msg:'';n.hidden=!n.textContent;
+ }
+};
+let state=M.empty(), locked=false, snapshot;
+const decode=raw=>{const v=raw===null?M.empty():JSON.parse(raw);if(!M.validate(v))throw Error();return v;};
+try {snapshot=localStorage.getItem(key);state=decode(snapshot);} catch {locked=true;notice('无法读取已有数据。为避免覆盖，请先导入一份有效备份。');}
+let lockManager;
+try{lockManager=navigator.locks;}catch{}
+if(!lockManager)$('#storageHelp').textContent=' 此浏览器请只开一个标签页。';
 let view='today', tag='', editing='', projectEditing='';
 const views={inbox:['▣','收件箱','快速记下，还没分类的事。'],today:['✦','今天','从这里开始，只看已经该做的事。'],upcoming:['▦','即将到来','按下一次开始日或截止日安排。'],anytime:['◷','随时','可以开始，但不一定今天做。'],someday:['◇','将来某天','先收着，等时机合适再开始。'],log:['✓','日志','做完的任务会留在这里。']};
 const uid=()=>globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
-function save(next, recover=false) {
+function refresh(){
+ if(document.querySelector('dialog[open]')) return;
+ try {
+   const raw=localStorage.getItem(key);
+   if(raw===snapshot&&!locked) return;
+   const fresh=decode(raw);
+   snapshot=raw;state=fresh;locked=false;render();
+ } catch {locked=true;notice('无法读取存储中的最新数据；没有覆盖已有任务。');}
+}
+async function save(next, recover=false, baseline=snapshot){
  if(locked&&!recover){notice('原始数据未被覆盖。请先导入有效的备份。');return false;}
  if(!M.validate(next)){notice('数据格式不正确，未保存。');return false;}
- try{localStorage.setItem(key,JSON.stringify(next));}catch{notice('无法保存。浏览器存储可能已满或被禁用。');return false;}
- state=next;locked=false;notice('');render();return true;
+ const value=JSON.stringify(next);
+ const attempt=()=>M.commitSnapshot(localStorage,key,baseline,value);
+ try {
+   const result=lockManager?await lockManager.request(key,attempt):attempt();
+   if(!result.saved){
+     const modal=document.querySelector('dialog[open]');
+     if(!modal)refresh();
+     notice(modal?'另一个标签页已更新，未覆盖任何任务。请先复制本窗口的修改，再关闭并重新打开编辑。':'存储已更新，本次操作未保存。请核对最新列表后重试。');
+     return false;
+   }
+ }catch{notice('无法保存。浏览器存储可能已满或被禁用。');return false;}
+ snapshot=value;state=next;locked=false;notice('');render();return true;
 }
 function mutate(fn){const next=structuredClone(state);fn(next);return save(next);}
 function switchView(v){view=v;$('#search').value='';tag='';$('#sidebar').classList.remove('open');$('#menu').setAttribute('aria-expanded','false');render();}
@@ -79,7 +113,7 @@ function nav(icon,title,id,count){const b=el('button',undefined,'nav');b.append(
 function taskRow(t){
  const row=el('div',undefined,'task'+(t.done?' done':''));
  const check=el('input');check.type='checkbox';check.checked=!!t.done;check.setAttribute('aria-label',(t.done?'恢复：':'完成：')+t.title);
- check.onchange=()=>{const ok=mutate(s=>{s.tasks.find(x=>x.id===t.id).done=t.done?'':M.day()});if(!ok)check.checked=!!t.done;else ($('#list input')||$('#quick')).focus();};
+ check.onchange=async()=>{const ok=await mutate(s=>{s.tasks.find(x=>x.id===t.id).done=t.done?'':M.day()});if(!ok)check.checked=!!t.done;else ($('#list input')||$('#quick')).focus();};
  const b=el('button',undefined,'task-body');b.append(el('span',t.title,'task-title'));b.onclick=()=>openTask(t);
  const p=state.projects.find(x=>x.id===t.project);const meta=[p?.name,t.start&&'开始 '+t.start,t.due&&'截止 '+t.due,t.checks.length&&('清单 '+t.checks.filter(c=>c.done).length+'/'+t.checks.length),...t.tags.map(x=>'#'+x)].filter(Boolean);
  if(meta.length)b.append(el('span',meta.join('  ·  '),'task-meta'));
@@ -121,27 +155,29 @@ function openTask(t){
 function openProject(p){
  projectEditing=p?.id||'';const f=$('#projectForm');f.elements.name.value=p?.name||'';f.elements.area.value=p?.area||'';$('#projectHeading').textContent=p?'编辑项目':'新建项目';$('#removeProject').hidden=!p;$('#projectEditor').showModal();f.elements.name.focus();
 }
-$('#taskForm').onsubmit=e=>{
+$('#taskForm').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget.elements,t=state.tasks.find(x=>x.id===editing), title=f.title.value.trim();if(!title){f.title.focus();return;}
  const old=(t?.checks||[]).map((c,i)=>({...c,done:$('#check'+i).checked}));
  const item=M.normalize({...t||draft(),title,notes:f.notes.value.trim(),project:f.project.value,bucket:f.bucket.value,start:f.start.value,due:f.due.value,tags:[...new Set(f.tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean))],checks:M.editChecks(f.checklist.value,old)});
- if(mutate(s=>{if(t)s.tasks[s.tasks.findIndex(x=>x.id===editing)]=item;else s.tasks.unshift(item);})) {$('#editor').close();if(!t && view==='log')switchView('inbox');}
+ if(await mutate(s=>{if(t)s.tasks[s.tasks.findIndex(x=>x.id===editing)]=item;else s.tasks.unshift(item);})) {$('#editor').close();if(!t && view==='log')switchView('inbox');}
 };
-$('#projectForm').onsubmit=e=>{
+$('#projectForm').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget.elements,name=f.name.value.trim();if(!name){f.name.focus();return;}const id=projectEditing||uid(), p={id,name,area:f.area.value.trim()};
- if(mutate(s=>{const i=s.projects.findIndex(x=>x.id===id);if(i<0)s.projects.push(p);else s.projects[i]=p;})){ $('#projectEditor').close();switchView('p:'+id); }
+ if(await mutate(s=>{const i=s.projects.findIndex(x=>x.id===id);if(i<0)s.projects.push(p);else s.projects[i]=p;})){ $('#projectEditor').close();switchView('p:'+id); }
 };
-$('#removeTask').onclick=()=>{if(confirm('删除这项任务？')&&mutate(s=>{s.tasks=s.tasks.filter(x=>x.id!==editing)}))$('#editor').close();};
-$('#removeProject').onclick=()=>{if(confirm('删除这个项目？项目内的任务会保留。')&&mutate(s=>{s.projects=s.projects.filter(x=>x.id!==projectEditing);for(const t of s.tasks)if(t.project===projectEditing)t.project='';})){$('#projectEditor').close();switchView('anytime');}};
-$('#capture').onsubmit=e=>{e.preventDefault();const q=$('#quick'), title=q.value.trim();if(title&&mutate(s=>s.tasks.unshift(draft(title)))){q.value='';if(view==='log')switchView('inbox');q.focus();}};
+$('#removeTask').onclick=async()=>{if(confirm('删除这项任务？')&&await mutate(s=>{s.tasks=s.tasks.filter(x=>x.id!==editing)}))$('#editor').close();};
+$('#removeProject').onclick=async()=>{if(confirm('删除这个项目？项目内的任务会保留。')&&await mutate(s=>{s.projects=s.projects.filter(x=>x.id!==projectEditing);for(const t of s.tasks)if(t.project===projectEditing)t.project='';})){$('#projectEditor').close();switchView('anytime');}};
+$('#capture').onsubmit=async e=>{e.preventDefault();const q=$('#quick'), title=q.value.trim();if(title&&await mutate(s=>s.tasks.unshift(draft(title)))){q.value='';if(view==='log')switchView('inbox');q.focus();}};
 $('#newTask').onclick=()=>openTask();$('#newProject').onclick=()=>openProject();$('#editProject').onclick=()=>openProject(state.projects.find(p=>'p:'+p.id===view));
 $('#search').oninput=render;$('#tags').onchange=e=>{tag=e.target.value;render();};
 $('#menu').onclick=()=>$('#menu').setAttribute('aria-expanded',String($('#sidebar').classList.toggle('open')));
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
-$('#export').onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download='daymark-'+M.day()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+$('#export').onclick=()=>{try{const url=URL.createObjectURL(new Blob([JSON.stringify(decode(localStorage.getItem(key)),null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download='daymark-'+M.day()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch{notice('无法读取最新数据，未导出备份。');}};
 $('#import').onclick=()=>$('#file').click();
-$('#file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{if(f.size>12000000)throw Error();const next=JSON.parse(await f.text());if(!M.validate(next))throw Error();if(confirm('导入将替换本浏览器中的任务和项目。继续？')&&save(next,true))switchView('inbox');}catch{notice('备份无效，现有数据未更改。');}};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)render();});
+$('#file').onchange=async e=>{const f=e.target.files[0], baseline=snapshot;e.target.value='';if(!f)return;try{if(f.size>12000000)throw Error();const next=JSON.parse(await f.text());if(!M.validate(next))throw Error();if(confirm('导入将替换本浏览器中的任务和项目。继续？')&&await save(next,true,baseline))switchView('inbox');}catch{notice('备份无效，现有数据未更改。');}};
+window.addEventListener('storage',e=>{if(e.key===key||e.key===null)refresh();});
+for(const d of document.querySelectorAll('dialog'))d.addEventListener('close',()=>{refresh();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refresh();render();}});
 document.addEventListener('keydown',e=>{if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!document.querySelector('dialog[open]')&&!e.target.matches('input,textarea,select,[contenteditable]')){e.preventDefault();$('#search').focus();}});
 render();
 </script>
